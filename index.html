@@ -1,0 +1,554 @@
+
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkiveTæller</title>
+
+<style>
+body {
+    font: 17px system-ui;
+    background: #111827;
+    color: white;
+    max-width: 650px;
+    margin: auto;
+    padding: 16px;
+}
+
+button, label.pick {
+    display: inline-block;
+    background: #2563eb;
+    color: white;
+    border: 0;
+    border-radius: 10px;
+    padding: 13px;
+    margin: 5px 2px;
+    font: inherit;
+}
+
+canvas {
+    width: 100%;
+    touch-action: manipulation;
+    background: #273244;
+    border-radius: 10px;
+}
+
+section {
+    background: #202c3e;
+    padding: 15px;
+    border-radius: 12px;
+    margin: 12px 0;
+}
+
+input, select {
+    font: inherit;
+    padding: 8px;
+    max-width: 100%;
+}
+
+strong {
+    font-size: 30px;
+}
+
+small {
+    color: #cbd5e1;
+}
+
+button.secondary {
+    background: #475569;
+}
+</style>
+</head>
+
+<body>
+
+<h1>SkiveTæller <small>V1.1</small></h1>
+
+<section>
+
+    <label class="pick">
+        Tag billede
+        <input hidden
+               type="file"
+               accept="image/*"
+               capture="environment"
+               onchange="loadPhoto(this)">
+    </label>
+
+    <label class="pick">
+        Vælg billede
+        <input hidden
+               type="file"
+               accept="image/*"
+               onchange="loadPhoto(this)">
+    </label>
+
+    <p>Manuel pointregistrering på foto</p>
+
+    <small>
+        Tryk på et hul og vælg dets point.
+        Tryk på en eksisterende markering
+        for at rette eller slette den.
+    </small>
+
+</section>
+
+<canvas id="c" width="800" height="500"></canvas>
+
+<section>
+
+    <div id="status">
+        Vælg et billede for at begynde.
+    </div>
+
+    <div id="choices" hidden></div>
+
+    <p>
+        <strong id="total">0 / 0</strong>
+        point · <span id="count">0</span> huller
+    </p>
+
+    <div id="scores"></div>
+
+    <button onclick="undo()" class="secondary">
+        Fortryd
+    </button>
+
+    <button onclick="save()">
+        Gem resultat
+    </button>
+
+    <button onclick="reset()" class="secondary">
+        Ny skive
+    </button>
+
+</section>
+
+<section>
+    <h2>Historik</h2>
+    <div id="history"></div>
+</section>
+
+<script>
+
+const c = document.querySelector('#c');
+const ctx = c.getContext('2d');
+const img = new Image();
+
+let marks = [];
+let pending = null;
+let edit = -1;
+let ready = false;
+let previous = [];
+
+const $ = id => document.getElementById(id);
+
+
+// Indlæs billede
+
+function loadPhoto(el) {
+
+    const file = el.files && el.files[0];
+
+    if (!file) return;
+
+    $('status').textContent = 'Indlæser billede…';
+
+    const reader = new FileReader();
+
+    reader.onerror = () => {
+        $('status').textContent =
+            'Kunne ikke læse billedet. Prøv et JPG-billede.';
+
+        el.value = '';
+    };
+
+    reader.onload = () => {
+
+        img.onload = () => {
+
+            try {
+
+                let scale = Math.min(
+                    1,
+                    1600 / Math.max(
+                        img.naturalWidth,
+                        img.naturalHeight
+                    )
+                );
+
+                c.width = Math.round(
+                    img.naturalWidth * scale
+                );
+
+                c.height = Math.round(
+                    img.naturalHeight * scale
+                );
+
+                marks = [];
+                previous = [];
+                pending = null;
+                edit = -1;
+                ready = true;
+
+                $('choices').hidden = true;
+
+                draw();
+
+                $('status').textContent =
+                    'Billede indlæst. Tryk på et hul.';
+
+            } catch (e) {
+
+                $('status').textContent =
+                    'Visningsfejl: ' + e.message;
+
+            }
+
+            el.value = '';
+
+        };
+
+        img.onerror = () => {
+
+            $('status').textContent =
+                'Billedformatet kunne ikke åbnes. Prøv JPG eller PNG.';
+
+            el.value = '';
+
+        };
+
+        img.src = reader.result;
+
+    };
+
+    reader.readAsDataURL(file);
+
+}
+
+
+// Vis billede og markeringer
+
+function draw() {
+
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    if (ready) {
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+    }
+
+    let r = c.width / 65;
+
+    for (let i = 0; i < marks.length; i++) {
+
+        let m = marks[i];
+
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = r / 4;
+
+        ctx.beginPath();
+
+        ctx.arc(
+            m.x,
+            m.y,
+            r,
+            0,
+            Math.PI * 2
+        );
+
+        ctx.stroke();
+
+        ctx.fillStyle = '#166534';
+
+        ctx.fillRect(
+            m.x + r,
+            m.y - r * 2,
+            r * 2.6,
+            r * 2
+        );
+
+        ctx.fillStyle = 'white';
+        ctx.font = `bold ${r * 1.6}px sans-serif`;
+
+        ctx.fillText(
+            m.p,
+            m.x + r * 1.15,
+            m.y - r * 0.45
+        );
+
+    }
+
+    if (pending) {
+
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = r / 4;
+
+        ctx.beginPath();
+
+        ctx.arc(
+            pending.x,
+            pending.y,
+            r,
+            0,
+            Math.PI * 2
+        );
+
+        ctx.stroke();
+
+    }
+
+    $('total').textContent =
+        marks.reduce((s, m) => s + m.p, 0)
+        + ' / ' + marks.length * 10;
+
+    $('count').textContent = marks.length;
+
+    $('scores').textContent =
+        marks.map(m => m.p).join(' · ');
+
+}
+
+
+// Registrer tryk på billedet
+
+c.onclick = e => {
+
+    if (!ready) return;
+
+    let b = c.getBoundingClientRect();
+
+    let x = (e.clientX - b.left)
+            * c.width / b.width;
+
+    let y = (e.clientY - b.top)
+            * c.height / b.height;
+
+    edit = marks.findIndex(m =>
+        Math.hypot(m.x - x, m.y - y)
+        < c.width / 40
+    );
+
+    pending = edit < 0
+        ? {x, y}
+        : marks[edit];
+
+    $('choices').hidden = false;
+
+    $('status').textContent =
+        'Vælg point for markeringen';
+
+    draw();
+
+};
+
+
+// Gem til fortryd-funktion
+
+function snapshot() {
+
+    previous.push(
+        marks.map(m => ({...m}))
+    );
+
+}
+
+
+// Vælg point
+
+function choose(p) {
+
+    if (!pending) return;
+
+    snapshot();
+
+    if (edit >= 0) {
+
+        marks[edit] = {...pending, p};
+
+    } else {
+
+        marks.push({...pending, p});
+
+    }
+
+    closePick();
+
+}
+
+
+function closePick() {
+
+    pending = null;
+    edit = -1;
+
+    $('choices').hidden = true;
+
+    $('status').textContent =
+        'Tryk på næste hul.';
+
+    draw();
+
+}
+
+
+// Opret pointknapper
+
+for (let p = 0; p <= 10; p++) {
+
+    let b = document.createElement('button');
+
+    b.textContent = p;
+
+    b.onclick = () => choose(p);
+
+    $('choices').append(b);
+
+}
+
+
+// Slet markering
+
+let del = document.createElement('button');
+
+del.textContent = 'Slet markering';
+
+del.onclick = () => {
+
+    if (edit >= 0) {
+
+        snapshot();
+
+        marks.splice(edit, 1);
+
+    }
+
+    closePick();
+
+};
+
+$('choices').append(del);
+
+
+// Fortryd
+
+function undo() {
+
+    if (previous.length) {
+        marks = previous.pop();
+    }
+
+    closePick();
+
+}
+
+
+// Ny skive
+
+function reset() {
+
+    if (
+        marks.length &&
+        !confirm('Start ny skive?')
+    ) return;
+
+    marks = [];
+    previous = [];
+    ready = false;
+
+    closePick();
+
+    $('status').textContent =
+        'Vælg et billede.';
+
+}
+
+
+// Hent historik
+
+function hist() {
+
+    try {
+
+        return JSON.parse(
+            localStorage.getItem('skiver') || '[]'
+        );
+
+    } catch {
+
+        return [];
+
+    }
+
+}
+
+
+// Gem resultat
+
+function save() {
+
+    if (!marks.length) return;
+
+    try {
+
+        let h = hist();
+
+        h.unshift({
+
+            date: new Date().toLocaleString('da-DK'),
+
+            points: marks.map(m => m.p)
+
+        });
+
+        localStorage.setItem(
+            'skiver',
+            JSON.stringify(h)
+        );
+
+        show();
+
+        $('status').textContent =
+            'Resultat gemt.';
+
+    } catch {
+
+        alert('Kunne ikke gemme lokalt.');
+
+    }
+
+}
+
+
+// Vis historik
+
+function show() {
+
+    $('history').replaceChildren();
+
+    for (let h of hist()) {
+
+        let p = document.createElement('p');
+
+        p.textContent =
+            h.date
+            + ' — '
+            + h.points.reduce((a, b) => a + b, 0)
+            + ' / '
+            + h.points.length * 10
+            + ' ('
+            + h.points.join(', ')
+            + ')';
+
+        $('history').append(p);
+
+    }
+
+}
+
+show();
+
+</script>
+
+</body>
+</html>
